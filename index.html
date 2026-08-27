@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <title>CapCut Style - Auto Face Tracking</title>
+  <style>
+    * { box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+    body { background: #141414; color: #fff; margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; }
+    
+    h1 { margin-bottom: 5px; font-size: 24px; }
+    p { color: #888; margin-top: 0; margin-bottom: 20px; }
+
+    .control-panel { 
+      background: #222; 
+      padding: 15px 25px; 
+      border-radius: 10px; 
+      display: flex; 
+      gap: 15px; 
+      align-items: center; 
+      margin-bottom: 20px;
+      box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+    }
+
+    input[type="file"], button, select {
+      background: #333; color: #fff; border: 1px solid #444; 
+      padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 14px;
+    }
+    button:hover { background: #007acc; }
+
+    .editor-wrapper {
+      display: flex;
+      gap: 20px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+
+    .view-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .view-box label {
+      margin-bottom: 8px;
+      font-size: 13px;
+      color: #aaa;
+    }
+
+    /* Video Tuvali */
+    canvas {
+      background: #000;
+      border: 2px solid #333;
+      border-radius: 8px;
+      box-shadow: 0 5px 20px rgba(0,0,0,0.8);
+    }
+  </style>
+
+  <!-- MediaPipe Face Mesh JS Kütüphaneleri -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+  <h1>CapCut Auto Face Tracking Editor</h1>
+  <p>Videodaki yüzü otomatik algılar ve kamerayı yüzün hareketine göre merkeze sabitler.</p>
+
+  <div class="control-panel">
+    <input type="file" id="videoUpload" accept="video/*">
+    <button id="playBtn">▶ Oynat / Durdur</button>
+    
+    <label>
+      Zoom Oranı:
+      <select id="zoomSelect">
+        <option value="1.5">1.5x (Yakın)</option>
+        <option value="2.0" selected>2.0x (Orta)</option>
+        <option value="2.5">2.5x (Çok Yakın)</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="editor-wrapper">
+    <!-- Gizli Orijinal Video Elemanı -->
+    <video id="videoSource" style="display:none;" crossorigin="anonymous"></video>
+
+    <!-- İşlenmiş Yüz Takipli Çıktı -->
+    <div class="view-box">
+      <label>TAKİP EDİLEN CANLI ÇIKTI (FACE CENTERED)</label>
+      <canvas id="outputCanvas" width="640" height="640"></canvas>
+    </div>
+  </div>
+
+  <script>
+    const video = document.getElementById('videoSource');
+    const canvas = document.getElementById('outputCanvas');
+    const ctx = canvas.getContext('2d');
+    const videoUpload = document.getElementById('videoUpload');
+    const playBtn = document.getElementById('playBtn');
+    const zoomSelect = document.getElementById('zoomSelect');
+
+    // Yumuşak kamera takibi (Smooth Camera Movement) için değişkenler
+    let currentCenterX = 0;
+    let currentCenterY = 0;
+    const lerpFactor = 0.1; // Kamera yüzü ne kadar esnek/yumuşak takip etsin (0.1 idealdir)
+
+    // MediaPipe Face Mesh Kurulumu
+    const faceMesh = new FaceMesh({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+    });
+
+    faceMesh.setOptions({
+      maxNumFaces: 1,
+      refineLandmarks: true,
+      minDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    });
+
+    faceMesh.onResults(onResults);
+
+    // Video Yükleme İşlemi
+    videoUpload.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        video.src = URL.createObjectURL(file);
+        video.onloadedmetadata = () => {
+          // İlk merkez varsayılan olarak video ortası
+          currentCenterX = video.videoWidth / 2;
+          currentCenterY = video.videoHeight / 2;
+        };
+      }
+    });
+
+    // Play / Pause Kontrolü
+    playBtn.addEventListener('click', () => {
+      if (video.paused) {
+        video.play();
+        requestAnimationFrame(renderLoop);
+      } else {
+        video.pause();
+      }
+    });
+
+    // Her karede yüzü tara ve MediaPipe'a gönder
+    async function renderLoop() {
+      if (!video.paused && !video.ended) {
+        await faceMesh.send({ image: video });
+        requestAnimationFrame(renderLoop);
+      }
+    }
+
+    // Yüz Tespit Edildiğinde Çerçeveyi Hesapla ve Çiz
+    function onResults(results) {
+      const zoom = parseFloat(zoomSelect.value);
+      const outWidth = canvas.width;
+      const outHeight = canvas.height;
+
+      let targetX = video.videoWidth / 2;
+      let targetY = video.videoHeight / 2;
+
+      if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+        const landmarks = results.multiFaceLandmarks[0];
+
+        // Burun Ucu (Point 1) veya Yüzün Ortalama Merkezi
+        const nose = landmarks[1];
+        targetX = nose.x * video.videoWidth;
+        targetY = nose.y * video.videoHeight;
+      }
+
+      // Kameranın takılırken titremesini önlemek için yumuşatılmış geçiş (LERP)
+      currentCenterX += (targetX - currentCenterX) * lerpFactor;
+      currentCenterY += (targetY - currentCenterY) * lerpFactor;
+
+      // Videodan kesilecek pencerenin (crop box) genişliği ve yüksekliği
+      const cropWidth = video.videoWidth / zoom;
+      const cropHeight = video.videoHeight / zoom;
+
+      // Kesim başlangıç koordinatları (yüz tam ortada kalacak şekilde)
+      let srcX = currentCenterX - (cropWidth / 2);
+      let srcY = currentCenterY - (cropHeight / 2);
+
+      // Taşmaları Engelle (Video sınırları dışına çıkmasın)
+      srcX = Math.max(0, Math.min(srcX, video.videoWidth - cropWidth));
+      srcY = Math.max(0, Math.min(srcY, video.videoHeight - cropHeight));
+
+      // Canvas'ı Temizle ve Yeni Çerçeveyi Yüz Merkezli Çiz
+      ctx.clearRect(0, 0, outWidth, outHeight);
+      ctx.drawImage(
+        video,
+        srcX, srcY, cropWidth, cropHeight, // Kaynak videodan kırpılan yer
+        0, 0, outWidth, outHeight          // Ekran canvas'ına oturtulan yer
+      );
+
+      // İsteğe bağlı: Odak noktasını göstermek için ortada küçük hedef artı işareti
+      ctx.strokeStyle = "rgba(0, 255, 150, 0.4)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(outWidth / 2, outHeight / 2, 15, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
+  </script>
+</body>
+</html>
+
